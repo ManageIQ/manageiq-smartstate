@@ -92,35 +92,11 @@ module MiqSqlite3DB
     private
 
     def getPayload(nData, nKey, offset)
-      nPayload = nData + nKey
-      if nPayload <= @page.maxLocal
-        ## This is the (easy) common case where the entire payload fits
-        ## on the local page.  No overflow is required.
-        nLocal = nPayload
-        iOverflow = 0
-        nSize = nPayload + offset   # Total size of cell content in bytes
-        nSize = 4 if nSize < 4      # Minimum cell size is 4
-        @data = @page.buf[@pointer + offset,      nData] if nData > 0
-        @key  = @page.buf[@pointer + offset + nData, nKey]  if nKey > 0
-      else
-        ## If the payload will not fit completely on the local page, we have
-        ## to decide how much to store locally and how much to spill onto
-        ## overflow pages.  The strategy is to minimize the amount of unused
-        ## space on overflow pages while keeping the amount of local storage
-        ## in between minLocal and maxLocal.
-        ##
-        ## Warning:  changing the way overflow payload is distributed in any
-        ## way will result in an incompatible file format.
-        ##
-        minLocal  = @page.minLocal  # Minimum amount of payload held locally
-        maxLocal  = @page.maxLocal  # Maximum amount of payload held locally
-        surplus   = minLocal + (nPayload - minLocal) % (@db.usableSize - 4)   # Overflow payload available for local storage
-        nLocal    = (surplus <= maxLocal) ? surplus : minLocal
-        iOverflow = nLocal + offset
-        nSize     = iOverflow + 4
-        @overflow = @page.buf[@pointer + iOverflow, 4].unpack('N')[0]
-        raise "cell (#{@number}): PAYLOAD OVERFLOW NOT SUPPORTED"
-      end
+      return if nData + nKey == 0
+
+      payload = @page.read_cell_payload(@pointer + offset, nData + nKey)
+      @data = payload.byteslice(0, nData) if nData > 0
+      @key  = payload.byteslice(nData, nKey) if nKey > 0
     end
 
     # ** The following table describes the various storage classes for data:

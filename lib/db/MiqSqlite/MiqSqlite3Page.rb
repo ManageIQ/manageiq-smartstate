@@ -79,6 +79,33 @@ module MiqSqlite3DB
       @hasData = !(@zeroData || (!@leaf && @leafData))
     end
 
+    def read_cell_payload(offset, size)
+      return @buf.byteslice(offset, size) if size <= @maxLocal
+
+      # SQLite keeps the remainder on the b-tree page if it fits, otherwise
+      # only minLocal bytes. Each overflow page starts with a four-byte link.
+      capacity = @db.usableSize - 4
+      local = @minLocal + (size - @minLocal) % capacity
+      local = @minLocal if local > @maxLocal
+      payload = @buf.byteslice(offset, local)
+      number = @buf.unpack1("N", :offset => offset + local)
+      seen = {@pagenum => true}
+
+      while payload.bytesize < size
+        unless number && number.between?(2, @db.npages) && !seen[number]
+          raise "Invalid SQLite overflow page #{number}"
+        end
+
+        seen[number] = true
+        page = @db.readPage(number)
+        raise "Incomplete SQLite overflow page #{number}" unless page && page.bytesize >= @db.usableSize
+
+        payload << page.byteslice(4, [capacity, size - payload.bytesize].min)
+        number = page.unpack1("N")
+      end
+      payload
+    end
+
     def each_child
       each_cell do |cell|
         yield cell.left_child if cell.left_child
