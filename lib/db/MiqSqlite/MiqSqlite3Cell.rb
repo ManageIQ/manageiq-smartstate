@@ -6,12 +6,14 @@ require_relative 'MiqSqlite3Util'
 
 module MiqSqlite3DB
   class MiqSqlite3Cell
-    attr_accessor :left_child, :key, :data, :pointer
+    attr_accessor :left_child, :pointer
+    attr_writer :key, :data
 
     def initialize(page, pointer)
       @page    = page
       @pointer = pointer
       @data = @key = @left_child = @fields = nil
+      @payload_loaded = false
 
       offset = nData = 0
       unless @page.leaf
@@ -31,13 +33,25 @@ module MiqSqlite3DB
         nKey = 0
       end
 
-      getPayload(nData, nKey, offset)
+      # Defer reading the payload (and any overflow pages) until it is needed.
+      @nData, @nKey, @payload_offset = nData, nKey, offset
+    end
+
+    def data
+      load_payload
+      @data
+    end
+
+    def key
+      # Integer keys are decoded from the cell header, no payload read needed.
+      load_payload unless @page.intKey
+      @key
     end
 
     def fields
       return @fields if @fields
 
-      return nil if @data.nil?
+      return nil if data.nil?
       len     = @data[0].ord
       @fields = []
       offset   = len
@@ -81,9 +95,9 @@ module MiqSqlite3DB
       puts "Page:                            #{@page.pagenum}"
       puts "Cell:                            #{@pointer}"
       puts "Left Child:                      #{@left_child}" if @left_child
-      puts "Key:                             #{@key}"        if @key
-      puts "Data:                            #{@data}"       if @data
-      puts "Data Length:                     #{@data.size}"  if @data
+      puts "Key:                             #{key}"         if key
+      puts "Data:                            #{data}"        if data
+      puts "Data Length:                     #{data.size}"   if data
       fields.each do |f|
         p f
       end
@@ -91,36 +105,15 @@ module MiqSqlite3DB
 
     private
 
-    def getPayload(nData, nKey, offset)
-      nPayload = nData + nKey
-      if nPayload <= @page.maxLocal
-        ## This is the (easy) common case where the entire payload fits
-        ## on the local page.  No overflow is required.
-        nLocal = nPayload
-        iOverflow = 0
-        nSize = nPayload + offset   # Total size of cell content in bytes
-        nSize = 4 if nSize < 4      # Minimum cell size is 4
-        @data = @page.buf[@pointer + offset,      nData] if nData > 0
-        @key  = @page.buf[@pointer + offset + nData, nKey]  if nKey > 0
-      else
-        ## If the payload will not fit completely on the local page, we have
-        ## to decide how much to store locally and how much to spill onto
-        ## overflow pages.  The strategy is to minimize the amount of unused
-        ## space on overflow pages while keeping the amount of local storage
-        ## in between minLocal and maxLocal.
-        ##
-        ## Warning:  changing the way overflow payload is distributed in any
-        ## way will result in an incompatible file format.
-        ##
-        minLocal  = @page.minLocal  # Minimum amount of payload held locally
-        maxLocal  = @page.maxLocal  # Maximum amount of payload held locally
-        surplus   = minLocal + (nPayload - minLocal) % (@db.usableSize - 4)   # Overflow payload available for local storage
-        nLocal    = (surplus <= maxLocal) ? surplus : minLocal
-        iOverflow = nLocal + offset
-        nSize     = iOverflow + 4
-        @overflow = @page.buf[@pointer + iOverflow, 4].unpack('N')[0]
-        raise "cell (#{@number}): PAYLOAD OVERFLOW NOT SUPPORTED"
+    def load_payload
+      return if @payload_loaded
+
+      if @nData + @nKey > 0
+        payload = @page.read_cell_payload(@pointer + @payload_offset, @nData + @nKey)
+        @data = payload.byteslice(0, @nData) if @nData > 0
+        @key  = payload.byteslice(@nData, @nKey) if @nKey > 0
       end
+      @payload_loaded = true
     end
 
     # ** The following table describes the various storage classes for data:
